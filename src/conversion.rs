@@ -770,20 +770,47 @@ pub fn convert_raw_window_handle(
             ))
         }
         raw_window_handle_05::RawWindowHandle::Win32(handle) => {
-            // will this work? i have no idea!
             let mut raw_handle = raw_window_handle::Win32WindowHandle::new(
-                NonZeroIsize::new(handle.hwnd as isize).unwrap(),
+                NonZeroIsize::new(handle.hwnd as isize)
+                    .expect("baseview handed over a Win32 handle with a null HWND"),
             );
 
-            raw_handle.hinstance = handle
-                .hinstance
-                .is_null()
-                .then(|| NonZeroIsize::new(handle.hinstance as isize).unwrap());
+            raw_handle.hinstance = NonZeroIsize::new(win32_hinstance(&handle));
 
             raw_window_handle::RawWindowHandle::Win32(raw_handle)
         }
         _ => todo!(),
     }
+}
+
+/// The `HINSTANCE` belonging to a baseview Win32 window, as a raw `isize`, or 0
+/// when there is none to be had.
+///
+/// baseview builds its handle with `Win32WindowHandle::empty()` and fills in
+/// only `hwnd`, so `hinstance` arrives null on every window it hands over. That
+/// is not a detail a renderer can shrug off: wgpu's Vulkan backend rejects the
+/// surface outright ("Vulkan requires raw-window-handle's Win32::hinstance to
+/// be set"), so recover it from the window itself the way winit does rather
+/// than passing the null along.
+#[cfg(target_os = "windows")]
+fn win32_hinstance(handle: &raw_window_handle_05::Win32WindowHandle) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HINSTANCE, GetWindowLongPtrW};
+
+    if !handle.hinstance.is_null() {
+        return handle.hinstance as isize;
+    }
+
+    // SAFETY: `hwnd` belongs to the live baseview window being converted. An
+    // invalid handle is not UB here — `GetWindowLongPtrW` reports failure by
+    // returning 0, which `NonZeroIsize::new` turns straight back into `None`.
+    unsafe { GetWindowLongPtrW(handle.hwnd.cast(), GWLP_HINSTANCE) as isize }
+}
+
+/// Non-Windows builds still compile the `Win32` match arm, and have no window
+/// to interrogate — pass through whatever the handle carried.
+#[cfg(not(target_os = "windows"))]
+fn win32_hinstance(handle: &raw_window_handle_05::Win32WindowHandle) -> isize {
+    handle.hinstance as isize
 }
 
 #[derive(Clone)]
