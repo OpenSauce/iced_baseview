@@ -270,6 +270,18 @@ impl<Message: 'static + Send> WindowHandler for IcedWindowHandler<Message> {
         Ok(())
     }
 
+    // SauceEQ patch (PATCHES.md #1): baseview calls `damage` before the `draw` that follows a
+    // first map, show, resize or expose. Queue `Damage` without polling the runtime: that `draw`
+    // polls it ahead of its own `Draw` (same channel, in order). The send fails only once the
+    // instance has finished (window closing), when there is nothing left to repaint.
+    fn damage(&self, _area: baseview::DamageArea<'_>) {
+        let mut inner = self.inner.borrow_mut();
+
+        if !inner.processed_close_signal {
+            let _ = inner.runtime_event_tx.start_send(RuntimeEvent::Damage);
+        }
+    }
+
     fn resized(&self, new_size: baseview::WindowSize) -> Result<(), HandlerError> {
         {
             let mut inner = self.inner.borrow_mut();

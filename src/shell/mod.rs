@@ -446,6 +446,11 @@ async fn run_instance<P>(
                     });
                 }
             }
+            RuntimeEvent::Damage => {
+                // SauceEQ patch (PATCHES.md #1): the damaged pixels are gone, so the next `Draw`
+                // (baseview's own after `damage`, else the poll timer's) must not be skipped.
+                window.redraw_requested = true;
+            }
             RuntimeEvent::Draw => {
                 #[cfg(feature = "unconditional-rendering")]
                 {
@@ -553,6 +558,7 @@ async fn run_instance<P>(
                         &mut window,
                         cached_interface,
                     )));
+                    push_rescale_events(&mut window, &mut events);
 
                     for action in actions {
                         run_action(
@@ -658,6 +664,9 @@ async fn run_instance<P>(
                             &mut window,
                             cache,
                         )));
+                        // The flag set here is cleared after this frame's draw; the pushed
+                        // `Resized` and the new surface version make the next `Draw` run.
+                        push_rescale_events(&mut window, &mut events);
 
                         for action in actions {
                             // Defer all window actions to avoid compositor
@@ -896,6 +905,24 @@ async fn run_instance<P>(
 
     // Manually drop the user interface
     let _ = ManuallyDrop::into_inner(interface);
+}
+
+/// SauceEQ patch (PATCHES.md #2): after a rebuild, turns a zoom change `synchronize` applied to
+/// the viewport into the `Resized` the program takes its size from (as the `Resized` arm does),
+/// and asks for a redraw. `Rescaled` is not sent: the system scale did not change.
+fn push_rescale_events<P: Program>(
+    window: &mut InstanceWindow<P, <P::Renderer as compositor::Default>::Compositor>,
+    events: &mut Vec<(iced_core::window::Id, iced_core::Event)>,
+) where
+    P::Theme: theme::Base,
+{
+    if let Some(logical) = window.state.take_rescaled() {
+        events.push((
+            window.id,
+            iced_core::Event::Window(iced_core::window::Event::Resized(logical)),
+        ));
+        window.redraw_requested = true;
+    }
 }
 
 fn rebuild_user_interface<'a, P: Program>(
@@ -1226,6 +1253,9 @@ pub(crate) enum RuntimeEvent<Message: 'static + Send> {
     Resized(baseview::WindowSize),
     UserEvent(iced_runtime::Action<Message>),
     Poll,
+    /// SauceEQ patch (PATCHES.md #1): baseview reported platform damage (first map, show,
+    /// resize, expose). Only marks the window for a redraw; the next `Draw` renders it.
+    Damage,
     Draw,
     WillClose,
 }
